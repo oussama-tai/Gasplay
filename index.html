@@ -264,6 +264,7 @@ html[dir="ltr"] .text-link:hover b{transform:translateX(4px)}
           <button class="filter-chip" data-category="adventure" data-i18n="catAdventure">مغامرة</button>
           <button class="filter-chip" data-category="sports" data-i18n="catSports">رياضة</button>
           <button class="filter-chip" data-category="multiplayer" data-i18n="catMulti">متعدد اللاعبين</button>
+<button class="filter-chip" data-category="samedevice">👥 نفس الجهاز</button>
         </div>
         <div class="catalog-meta"><span id="results-label" aria-live="polite" aria-atomic="true">104 ألعاب</span><span class="meta-rule"></span><span data-i18n="providerNote">محتوى ألعاب من GameMonetize وناشريها</span></div>
         <div id="games-grid" class="games-grid"></div>
@@ -278,7 +279,7 @@ html[dir="ltr"] .text-link:hover b{transform:translateX(4px)}
       <div class="inner-heading"><div class="eyebrow eyebrow-muted"><span class="eyebrow-line"></span><span data-i18n="allCollection">كل المجموعة</span></div><h1 data-i18n="allGamesTitle">كل الألعاب</h1><p data-i18n="allGamesBody">اختَر لعبة وابدأ مباشرة.</p><p class="library-total" id="library-total">تضم المكتبة 104 ألعاب</p></div>
       <div class="filter-row" id="catalog-category-filters">
         <button class="filter-chip selected" data-category="all" data-i18n="catAll">الكل</button><button class="filter-chip" data-category="arcade" data-i18n="catArcade">أركيد</button><button class="filter-chip" data-category="action" data-i18n="catAction">أكشن</button><button class="filter-chip" data-category="racing" data-i18n="catRacing">سباق</button><button class="filter-chip" data-category="puzzle" data-i18n="catPuzzle">ألغاز</button><button class="filter-chip" data-category="adventure" data-i18n="catAdventure">مغامرة</button><button class="filter-chip" data-category="sports" data-i18n="catSports">رياضة</button><button class="filter-chip" data-category="multiplayer" data-i18n="catMulti">متعدد اللاعبين</button>
-      </div>
+      <button class="filter-chip" data-category="samedevice">👥 نفس الجهاز</button></div>
       <div class="catalog-tools" aria-label="Catalog tools">
         <label class="sort-control"><span data-i18n="sortLabel">الترتيب</span>
           <select id="catalog-sort" aria-label="Sort games">
@@ -1174,7 +1175,7 @@ const I18N = {
   }
 };
 
-const CATEGORY_KEYS = ['all','arcade','action','racing','puzzle','adventure','sports','multiplayer'];
+const CATEGORY_KEYS = [...(['all','arcade','action','racing','puzzle','adventure','sports','multiplayer']), 'samedevice'];
 let language = 'ar';
 try { const savedLanguage = localStorage.getItem('gasplay-language'); language = savedLanguage === 'en' ? 'en' : 'ar'; } catch { /* Private browsing can disable local storage. */ }
 let favorites = readFavorites();
@@ -1242,7 +1243,7 @@ function searchValue(){ return normalizeSearchText(ui.search.value); }
 function filteredGames(category = activeCategory, list = GAMES){
   const q = searchValue();
   const result = list.filter(game => {
-    const matchesCategory = category === 'all' || game.category === category;
+    const matchesCategory = category === 'all' || (category === 'samedevice' ? !!game.local : game.category === category || (category === 'multiplayer' && !!game.local));
     const matchesDevice = !mobileOnly || game.mobile;
     const haystack = normalizeSearchText(`${game.title} ${game.creator} ${game.summary.ar} ${game.summary.en} ${categoryName(game.category)}`);
     return matchesCategory && matchesDevice && (!q || haystack.includes(q));
@@ -1332,6 +1333,17 @@ function showView(view){
   if(view === 'home') window.scrollTo({top:0,behavior:'smooth'});
   else window.scrollTo({top:0,behavior:'smooth'});
   renderAll();
+  fetch('gasplay-admin-no-mysql.php?published_games=1', {credentials:'same-origin',cache:'no-store'})
+    .then(response => response.ok ? response.json() : [])
+    .then(approved => {
+      if (!Array.isArray(approved)) return;
+      approved.forEach(game => {
+        if (!game || typeof game.id !== 'string' || GAMES.some(existing => existing.id === game.id)) return;
+        if (!/^https:\/\//i.test(game.embed || '') || !/^https:\/\//i.test(game.image || '') || !/^https:\/\//i.test(game.source || '')) return;
+        GAMES.push(game);
+      });
+      renderAll();
+    }).catch(() => { /* Published additions are optional when PHP is unavailable. */ });
 }
 function toggleFavorite(id){
   if(favorites.includes(id)) favorites = favorites.filter(item => item !== id);
@@ -1813,6 +1825,51 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('kid-play-modal'
     kids.addEventListener('click',function(e){e.preventDefault();leave('kids');});
   })();
   </script>
+
+<script>
+/* Extra games from the official GameMonetize publisher feed; existing games stay unchanged */
+(async function(){
+  try{
+    const pages = await Promise.allSettled(Array.from({length:15}, (_, i) => i + 1).map(async p => {
+      const res = await fetch('https://gamemonetize.com/feed.php?format=0&num=100&page=' + p);
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }));
+    const list = pages.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
+    if(!list.length) throw new Error('empty feed');
+    const localRe = /\b(2|two|3|4)[ -]?players?\b|local multiplayer|same (device|keyboard|screen)/i;
+    const multiRe = /multiplayer|\.io\b|\bpvp\b/i;
+    const about = g => [g.title, g.description, g.summary && g.summary.en, g.tags, g.category].join(' ');
+    GAMES.forEach(g => { if(localRe.test(about(g))) g.local = true; });
+    const key = u => String(u).replace(/\/+$/,'').split('/').pop();
+    const have = new Set(GAMES.map(g => key(g.embed)));
+    const isMulti = i => localRe.test(about(i)) || multiRe.test(about(i));
+    list.sort((a,b) => Number(localRe.test(about(b))) - Number(localRe.test(about(a))) || Number(isMulti(b)) - Number(isMulti(a)));
+    list.forEach(item => {
+      if(GAMES.length >= 500) return;
+      if(!/^https:\/\/html5\.gamemonetize\.(co|com)\//.test(item.url || '') || !item.title || have.has(key(item.url))) return;
+      const local = localRe.test(about(item));
+      const multi = local || multiRe.test(about(item));
+      
+      have.add(key(item.url));
+      const text = String(item.description || '').slice(0,160);
+      const portrait = Number(item.height) > Number(item.width);
+      GAMES.push({
+        id:'gm-' + key(item.url), title:item.title, creator:'GameMonetize',
+        category: multi ? 'multiplayer' : ({racing:'racing',puzzle:'puzzle',puzzles:'puzzle',action:'action',shooting:'action',adventure:'adventure',sports:'sports',soccer:'sports'})[String(item.category || '').toLowerCase()] || 'arcade', local,
+        summary:{ar:text, en:text, fr:text},
+        image:item.thumb, embed:item.url, source:item.url,
+        mobile:false, aspect: portrait ? 'portrait' : 'landscape',
+        resolution:(item.width || 800) + ' × ' + (item.height || 600)
+      });
+    });
+    GAMES.sort((a,b) => Number(!!b.local) - Number(!!a.local));
+    renderAll();
+    const wanted = new URLSearchParams(location.search).get('game');
+    if(wanted && wanted.startsWith('gm-')) openGame(wanted, {fromUrl:true});
+  }catch(err){ console.warn('GASPLAY extra games unavailable:', err); }
+})();
+</script>
 
 </body>
 </html>
